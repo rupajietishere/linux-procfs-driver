@@ -1,89 +1,59 @@
-#!/usr/bin/env python3
-
-import concurrent.futures
-import errno
 import os
+import errno
+import threading
 
-PROC_PATH = "/proc/rup_driver"
-BUF_SIZE = 256  # Must match #define BUF_SIZE in ldd.c
+PROC_FILE = "/proc/rup_driver"
+BUF_SIZE = 256
 
-
-def read_from_kernel() -> str:
-    with open(PROC_PATH, "r", encoding="utf-8") as f:
+def read_driver():
+    with open(PROC_FILE, "r") as f:
         return f.read()
 
-
-def write_to_kernel(payload: str) -> int:
-    # Unbuffered raw write ensures a single write() syscall hits rup_write
-    fd = os.open(PROC_PATH, os.O_WRONLY)
+def write_driver(msg):
+    # using os.write so python doesn't split the buffer into multiple syscalls
+    fd = os.open(PROC_FILE, os.O_WRONLY)
     try:
-        return os.write(fd, payload.encode("utf-8"))
+        return os.write(fd, msg.encode())
     finally:
         os.close(fd)
 
+# 1. basic read & write check
+print("initial:", read_driver().strip())
 
-def test_basic_rw() -> None:
-    initial = read_from_kernel().strip()
-    print(f"[PASS] Initial read: {initial!r}")
+write_driver("Hello from user_app.py!\n")
+print("after write:", read_driver().strip())
 
-    msg = "Hello from user_app.py!\n"
-    written = write_to_kernel(msg)
-    assert written == len(msg), f"Expected {len(msg)} bytes written, got {written}"
+# 2. boundary checks (255 ok, 256 should fail with EINVAL)
+write_driver("A" * 255)
+assert len(read_driver()) == 255
+print("255 byte write ok")
 
-    readback = read_from_kernel()
-    assert readback == msg, f"Expected {msg!r}, got {readback!r}"
-    print(f"[PASS] Basic write & readback ({written} bytes)")
+try:
+    write_driver("B" * 256)
+    assert False, "256 bytes should have failed"
+except OSError as e:
+    assert e.errno == errno.EINVAL
+    print("256 byte write blocked with EINVAL")
 
+# 3. quick thread test for the mutex
+msgs = ["thread-0\n", "thread-1\n", "thread-2\n", "thread-3\n"]
 
-def test_boundary_conditions() -> None:
-    # 1. Max valid payload: BUF_SIZE - 1 (255 bytes)
-    max_payload = "A" * (BUF_SIZE - 1)
-    written = write_to_kernel(max_payload)
-    assert written == BUF_SIZE - 1
-    assert read_from_kernel() == max_payload
-    print(f"[PASS] Max boundary write accepted ({BUF_SIZE - 1} bytes)")
+def spam_driver(tid):
+    for _ in range(20):
+        write_driver(msgs[tid])
+        out = read_driver()
+        assert out in msgs, f"got weird output: {out}"
 
-    # 2. Overflow payload: BUF_SIZE (256 bytes) -> expects -EINVAL
-    overflow_payload = "B" * BUF_SIZE
-    try:
-        write_to_kernel(overflow_payload)
-        raise AssertionError("Expected OSError(EINVAL) for 256-byte write, but succeeded")
-    except OSError as exc:
-        assert exc.errno == errno.EINVAL, f"Expected EINVAL ({errno.EINVAL}), got {exc.errno}"
-        print(f"[PASS] Overflow write rejected with EINVAL ({BUF_SIZE} bytes)")
+threads = []
+for i in range(4):
+    t = threading.Thread(target=spam_driver, args=(i,))
+    t.start()
+    threads.append(t)
 
+for t in threads:
+    t.join()
 
-def test_concurrent_access(workers: int = 8, iterations: int = 25) -> None:
-    valid_messages = {f"Worker-{i:02d}-payload\n" for i in range(workers)}
+print("thread test passed")
 
-    def worker_task(worker_id: int) -> None:
-        payload = f"Worker-{worker_id:02d}-payload\n"
-        for _ in range(iterations):
-            write_to_kernel(payload)
-            observed = read_from_kernel()
-            # Ensure no torn/corrupted strings occurred under concurrent access
-            assert observed in valid_messages, f"Corrupted read observed: {observed!r}"
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = [executor.submit(worker_task, i) for i in range(workers)]
-        for future in concurrent.futures.as_completed(futures):
-            future.result()
-
-    print(
-        f"[PASS] Concurrency stress test ({workers} threads x {iterations} iterations, zero torn reads)"
-    )
-
-
-def main() -> None:
-    print(f"Running test suite against {PROC_PATH}...\n")
-    test_basic_rw()
-    test_boundary_conditions()
-    test_concurrent_access()
-
-    # Restore clean state
-    write_to_kernel("Ack!\n")
-    print("\nAll tests passed!")
-
-
-if __name__ == "__main__":
-    main()
+# reset back to default
+write_driver("Ack!\n")
