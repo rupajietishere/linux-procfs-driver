@@ -4,9 +4,11 @@ A small out-of-tree Linux kernel module (`ldd.ko`) to test reading and writing d
 
 ## How it works
 
-- **Read (`/proc/rup_driver`)**: `vfs_read()` -> `proc_ops.proc_read` (`rup_read`) -> `simple_read_from_buffer()` -> userspace.
-- **Write (`/proc/rup_driver`)**: `vfs_write()` -> `proc_ops.proc_write` (`rup_write`) -> `simple_write_to_buffer()` -> `kernel_buffer` (256 bytes max).
-- Uses a mutex (`rup_lock`) so concurrent reads/writes don't collide, and returns `-EINVAL` if input is >= 256 bytes.
+When a process interacts with `/proc/rup_driver`, system calls pass through the Virtual Filesystem (VFS) into the module's `proc_ops` callbacks:
+
+- **Read Path:** `read()` -> `vfs_read()` -> `rup_read()` -> copies data from `kernel_buffer` to userspace via `simple_read_from_buffer()`.
+- **Write Path:** `write()` -> `vfs_write()` -> `rup_write()` -> validates payload size (`< 256` bytes) and copies data from userspace into `kernel_buffer` via `simple_write_to_buffer()`.
+- **Synchronization & Safety:** Uses a mutex (`rup_lock`) to prevent race conditions during concurrent reads/writes and returns `-EINVAL` on buffer overflow.
 
 ## Files
 
