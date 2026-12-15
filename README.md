@@ -1,56 +1,41 @@
-# linux-procfs-driver
+# Linux procfs Kernel Module (`rup_driver`)
 
-Simple out-of-tree Linux kernel module (`ldd.ko`) that creates `/proc/rup_driver` and lets userspace read and write to a kernel buffer.
+A small out-of-tree Linux kernel module (`ldd.ko`) to test reading and writing data between userspace and kernel space via `/proc/rup_driver`.
 
 ## How it works
 
-```text
-Userspace (cat / echo / user_app.py)
-   |  open / read / write
-   v
-VFS -> procfs (struct proc_ops)
-   |
-   v
-ldd.ko (rup_read / rup_write)
-   |  mutex_lock_interruptible(&rup_lock)
-   |  simple_read_from_buffer / simple_write_to_buffer
-   v
-kernel_buffer[256]
-```
-
-- Creates `/proc/rup_driver` with `0666` permissions on `insmod` and removes it on `rmmod`.
-- Uses `DEFINE_MUTEX` so concurrent reads and writes don't race.
-- Rejects writes `>= 256` bytes with `-EINVAL`.
+- **Read (`/proc/rup_driver`)**: `vfs_read()` -> `proc_ops.proc_read` (`rup_read`) -> `simple_read_from_buffer()` -> userspace.
+- **Write (`/proc/rup_driver`)**: `vfs_write()` -> `proc_ops.proc_write` (`rup_write`) -> `simple_write_to_buffer()` -> `kernel_buffer` (256 bytes max).
+- Uses a mutex (`rup_lock`) so concurrent reads/writes don't collide, and returns `-EINVAL` if input is >= 256 bytes.
 
 ## Files
 
-- `ldd.c` - kernel module source
-- `Makefile` - builds `ldd.ko` against running kernel headers
-- `user_app.py` - quick script to test read/write, buffer limits, and threads
+- `ldd.c` - Kernel module source
+- `Makefile` - Builds `ldd.ko` against installed kernel headers
+- `user_app.py` - Python script to test read, write, and buffer overflow
 
-## Build and Run
+## Build & Run
 
-Install headers if needed:
 ```bash
-sudo apt install -y build-essential linux-headers-\$(uname -r)
-```
-
-Build, load, and test:
-```bash
+# Build
 make
+
+# Load module
 sudo insmod ldd.ko
 
+# Test from shell or python
 cat /proc/rup_driver
-echo "hello kernel" > /proc/rup_driver
+echo "testing write" > /proc/rup_driver
 cat /proc/rup_driver
-
 python3 user_app.py
-sudo dmesg | tail -n 10
 
+# Check kernel logs & unload
+sudo dmesg | tail -n 10
 sudo rmmod ldd
 make clean
 ```
 
-## Done
-- [x] `.proc_read` with `simple_read_from_buffer`
-- [x] `.proc_write` with `simple_write_to_buffer` and mutex locking
+## Roadmap
+
+- [x] Implement `.proc_read` callback with `simple_read_from_buffer`
+- [x] Implement `.proc_write` callback with `simple_write_to_buffer` and mutex locking
